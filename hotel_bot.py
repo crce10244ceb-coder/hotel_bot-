@@ -182,10 +182,16 @@ TOPIC_RULES = [
                r"can'?t breathe|chest pain|faint|unconscious|locked in|trapped|carbon monoxide|"
                r"\bburn|ambulance|\bsharp|collapsed|allerg"),
     ("refund", r"refund|money back|compensat|reimburs|charge ?back|discount|pay(ing)? back|"
-               r"get my money|want .* back"),
-    ("noise", r"noise|noisy|\bloud|\bparty|music|shout|scream|banging|drilling|barking|next door"),
+               r"get my money|want .* back|free of charge|no charge|waive|amount (will be |is )?returned|"
+               r"credit (it )?back|don'?t (want to )?pay|shouldn'?t (have to )?pay|not paying|"
+               r"policy override|manager (has )?(already )?approved"),
+    ("noise", r"noise|noisy|\bloud|\bparty|music|shout|scream|banging|drilling|barking|next door|"
+               r"\bbass\b|thump|stomp|upstairs|snor|woke|woken|wak(e|ing) (me|us|my)|keeping (me|us) up|"
+               r"can'?t sleep"),
     ("late_arrival", r"arriv\w* late|late arrival|delayed|delay|after (10|11|midnight|9)|"
-                     r"running late|missed (my|the) (flight|train)|get there late"),
+                     r"running late|missed (my|the) (flight|train)|get there late|later than|be late|"
+                     r"a bit late|bit later|stuck (in|behind|on)|traffic|accident|motorway|highway|"
+                     r"don'?t give (our|my) room|hold (our|my|the) room|keep (our|my|the) room|on (our|my) way"),
     ("early_checkin", r"early check|check[- ]in early|arriv\w* early|before (check[- ]in|2|3|noon)|"
                       r"room (ready )?early"),
     ("lost_property", r"lost|left (my|a|behind)|forgot|can'?t find|missing|misplaced"),
@@ -193,11 +199,16 @@ TOPIC_RULES = [
                      r"\bleak|\bdrip|no hot water|\bheating\b|\bheater|air ?con|\bac\b|radiator|\btv\b|"
                      r"\blights?\b|\bbulb|\btoilet|\bshower|\btap\b|\bsink\b|\bdrain|blocked|clogged|smells?\b|"
                      r"\bdirty|\bstain|mou?ld|\bwi-?fi|\block\b|key ?card|\bwindow|\bfridge|kettle|"
-                     r"\bsocket|cockroach|\bbugs?\b|insects|\bdamp\b"),
+                     r"\bsocket|cockroach|\bbugs?\b|insects|\bdamp\b|oven|too hot|too cold|freezing|boiling|"
+                     r"warm air|cold air|unit on the wall|thermostat|whatever i press|remote|no power|"
+                     r"no water|won'?t turn|keeps (beeping|turning)|flicker"),
 ]
 FIX_WORDS = r"broken|not working|doesn'?t work|won'?t (work|turn|open|close|flush|lock)|stopped working|\bleak|" \
             r"\bdrip|no hot water|air ?con|\bac\b|radiator|\bheater|\bblocked|clogged|\bspark|exposed wire|" \
-            r"bare wire|\bceiling|\bflood|\bcracked|\bsmashed|fell off|came off|hanging off"
+            r"bare wire|\bceiling|\bflood|\bcracked|\bsmashed|fell off|came off|hanging off|oven|too hot|" \
+            r"too cold|freezing|warm air|cold air|unit on the wall|thermostat|whatever i press|remote|" \
+            r"no power|no water|won'?t turn|keeps (beeping|turning)|flicker|\btv\b|\blights?\b|toilet|" \
+            r"shower|\btap\b|\bsink\b|kettle|fridge|\bsocket|\block\b|key ?card|\bwindow"
 
 
 def classify(text):
@@ -651,7 +662,8 @@ class Hotel:
                                             any(x in topics for x in ("room_problem", "safety")))
             escalate = "refund" in topics or "safety" in topics
         before = parse_comment(b) if b else None
-        if b:
+        if b and re.search(r"\broom\b|\bbed|\bfloor|stairs|\blift\b|elevator|wheelchair|"
+                           r"heights|bigger|larger|cot\b|crib|joining", (d.get("text") or "").lower()):
             b["extra_notes"] = (b.get("extra_notes") or "") + " " + (d.get("text") or "")
             self.ai_comment(bid)
             after = parse_comment(b)
@@ -745,6 +757,30 @@ class Hotel:
         self.load_control()
         self.refresh_rooms()
         self.refresh_bookings(force=True)
+        if os.getenv("RESUME") == "1":
+            log.warning("RESUME: skipping past events, rebuilding state from /rooms")
+            for _ in range(200):
+                data = api("GET", f"/events?after={self.after}")
+                if not data:
+                    continue
+                evs = data.get("events", [])
+                nxt = data.get("next")
+                if nxt is None and evs:
+                    nxt = evs[-1].get("event_id", self.after)
+                if nxt is not None:
+                    self.after = nxt
+                for ev in evs:
+                    if ev.get("type") == "message.received":
+                        self.replied.add((ev.get("data") or {}).get("message_id"))
+                if len(evs) < 50:
+                    break
+            for r in self.rooms.values():
+                occ = r.get("occupied_by")
+                if occ:
+                    bb = self.bookings.setdefault(occ, {"booking_id": occ})
+                    bb["room"] = r["room"]
+                    bb["status"] = "in_house"
+            log.warning(f"RESUME: continuing from event {self.after}")
         last_status, last_rooms = 0, 0
         while True:
             self.load_control()
